@@ -2,8 +2,7 @@
 session_start();
 
 set_time_limit(300);
-# error_reporting(E_ALL);
-# ini_set('display_errors', '1');
+$debug = FALSE;
 
 # The books directory is presumed to be a calibre library in the form
 # of
@@ -19,6 +18,27 @@ $pandoc_bin = "/usr/bin/pandoc";
 
 $forbidden_bookdir_pattern = '/#/';
 
+if (isset($_GET["debug"])) {
+  $debug = TRUE;
+  error_reporting(E_ALL);
+  ini_set('display_errors', '1');
+}
+
+function ddmsg($message) {
+  global $debug;
+  if ($debug) {
+
+    if (is_array($message)) {
+      print date("H:i:s") . " array dump: <br /><pre>";
+      print_r($message);
+      print "</pre><br />\n";
+    }
+    else {
+      print date("H:i:s") . ": $message<br />\n";
+    }
+  }
+}
+
 # We use session variables to hold things like the no-filter value,
 # this enables someone to destroy the session for testing or whatever.
 if (isset($_GET["logout"]))
@@ -32,6 +52,8 @@ if (isset($_GET["logout"]))
   echo "All session variables dropped, you are logged out.<br />\n";
 }
 
+
+
 $url_args = array();
 
 # Should include an ignore_filters array of /foo/ patterns which are
@@ -40,6 +62,7 @@ $filter_file = "filter.php";
 $ignore_filters = array();
 $ignore_tags = array();
 if (file_exists($filter_file)) {
+  ddmsg("including '$filter_file'");
   include_once($filter_file);
 }
 
@@ -56,7 +79,7 @@ if (isset($ignore_no_filter_key) && strlen($ignore_no_filter_key) > 0) {
 }
 
 if (isset($_SESSION["ignore_all_filters"])
-       && strlen($_SESSION["ignore_all_filters"]) > 0)
+    && strlen($_SESSION["ignore_all_filters"]) > 0)
 {
   echo "Ignoring filters because 'no-filter' set from session<br />";
   $ignore_all_filters = true;
@@ -298,12 +321,35 @@ function fetch_custom_value($id, $table) {
 
   while ($row = $statement->fetch(\PDO::FETCH_ASSOC)) {
     if (isset($row["value"])) {
+      ddmsg("fetch_custom_value($id, $table) = " . $row["value"]);
       return $row["value"];
     }
   }
 
   return NULL;
 }
+
+
+function get_metadata_db_tags_for_book($id) {
+  $pdo = connect_to_db();
+
+  $tags = array();
+
+  $statement = $pdo->prepare('SELECT t.name FROM tags AS t JOIN books_tags_link AS btl ON btl.tag = t.id WHERE btl.book = :id;');
+  $statement->bindValue(":id", $id);
+  $book_data = $statement->execute();
+
+  $path = NULL;
+  while ($row = $statement->fetch(\PDO::FETCH_ASSOC)) {
+    if (isset($row["name"])) {
+      array_push($tags, $row["name"]);
+      ddmsg("Adding tag from main db '" . $row["name"] . "'");
+    }
+  }
+
+  return $tags;
+}
+
 
 # Takes a book id number and fetches the books/ subdirectory associated.
 function book_id_to_dir($id) {
@@ -439,7 +485,7 @@ function generate_book($target) {
   }
 
   if (! file_exists($pandoc_bin)) {
-     print "Pandoc binary '$pandoc_bin' doesn't exist, can't convert '$target'<br />\n";
+    print "Pandoc binary '$pandoc_bin' doesn't exist, can't convert '$target'<br />\n";
     return FALSE;
   }
 
@@ -456,18 +502,18 @@ function generate_book($target) {
   $output_path = ebook_to_html_file($target);
 
   if (file_exists($output_path) 
-    && filemtime($target) > filemtime($output_path)) 
+      && filemtime($target) > filemtime($output_path)) 
   {
     print "Converted book exists, but source is newer, attempting to delete old copy to refresh<br />";
     unlink($output_path);
   }
   /* else {
-    print "file exists? " . file_exists($output_path) . "<br />";
-    print "target mtime<br />";
-    print filemtime($target) . "<br />";
-    print "output mtime<br />";
-    print filemtime($output_path) . "<br />";
-  }
+     print "file exists? " . file_exists($output_path) . "<br />";
+     print "target mtime<br />";
+     print filemtime($target) . "<br />";
+     print "output mtime<br />";
+     print filemtime($output_path) . "<br />";
+     }
    */
 
   if (! file_exists($output_path)) {
@@ -761,6 +807,7 @@ elseif (strlen($search) > 0) {
     if (file_exists($file)) {
       $xml = simplexml_load_file($file);
       # print "Searching '$file'<br />\n";
+      ddmsg($file);
     }
     else {
       print "Error file '$file' doesn't exist<br />\n";
@@ -776,6 +823,15 @@ elseif (strlen($search) > 0) {
     # $ignore = Do we want to hide it and not show it
     $found = FALSE;
     $ignore = FALSE;
+
+
+    $id = NULL;
+    if (is_object($xml->metadata->children('dc', true)->identifier)) {
+      $obj = (string) $xml->metadata->children('dc', true)->identifier;
+      if (gettype($obj) == "string" && preg_match('/^\d+$/', $obj)) {
+        $id = $obj;
+      }
+    }
 
     # Build an array of authors as we go
     $creators = array();
@@ -805,34 +861,53 @@ elseif (strlen($search) > 0) {
     
     # Create and also search the tags array, this processes ignores locally
     $tags = array();
+    $potential_tags = array();
+
+    # Get tags from local metadata file
     if (is_object($xml->metadata->children('dc', true)->subject)) {
 	    foreach(get_object_vars($xml->metadata->children('dc', true)->subject) as $tag)
       {
-	      # array_push($tags, $tag);
+        array_push($potential_tags, $tag);
+      }
+    }
 
-        # Look for ignorable things
-        foreach($ignore_tags as $index => $it) {
-          if (preg_match($it, $tag))
-          {
-            $ignore = TRUE;
-          }
+    # lookup tags from the main DB, sometimes apparently these two don't sync
+    if (isset($id)) {
+      $main_db_tags = get_metadata_db_tags_for_book($id);
+      foreach($main_db_tags as $mdbt) {
+        if (! in_array($mdbt, $potential_tags, true)) {
+          array_push($potential_tags, $mdbt);
+        }
+      }
+    }
+
+    # And loop over our whole tag list checking it for ignores
+    foreach($potential_tags as $tag) {
+	    # array_push($tags, $tag);
+
+      # Look for ignorable things
+      foreach($ignore_tags as $index => $it) {
+        if (preg_match($it, $tag))
+        {
+          $ignore = TRUE;
+        }
+      }
+
+      if (! $ignore) {
+        ddmsg("xml->metadata search found tag '$tag'");
+        # Check for match
+	      if (preg_match($search_pattern, $tag)) {
+          $found = TRUE;
         }
 
-        if (! $ignore) {
-          # Check for match
-	        if (preg_match($search_pattern, $tag)) {
-            $found = TRUE;
-          }
-
-          # Build array
-	        if (isset($tags[$tag])) {
-	          $tags[$tag] += 1;
-	        }
-	        else {
-	          $tags[$tag] = 1;
-	        }
+        # Build array
+	      if (isset($tags[$tag])) {
+	        $tags[$tag] += 1;
 	      }
-      }
+	      else {
+	        $tags[$tag] = 1;
+	      }
+	    }
     }
 
 
@@ -843,26 +918,19 @@ elseif (strlen($search) > 0) {
     }
     
     # If found and we aren't ignoring then output    
-    if ($found && ! $ignore) {
-
-      $id = NULL;
-      if (is_object($xml->metadata->children('dc', true)->identifier)) {
-        $obj = (string) $xml->metadata->children('dc', true)->identifier;
-        if (gettype($obj) == "string" && preg_match('/^\d+$/', $obj)) {
-          $id = $obj;
-        }
-      }
-
-      if (isset($id)) {
-        $found_book_data[$id]["id"] = $id;
-        $found_book_data[$id]["file"] = $file;
-        $found_book_data[$id]["tags"] = $tags;
-        $found_book_data[$id]["creators"] = $creators;
-        $found_book_data[$id]["xml"] = $xml;
-        $found_book_data[$id]["meta"] = $db_meta[$id];
-      }
+    if ($found && ! $ignore && isset($id)) {
+      $found_book_data[$id]["id"] = $id;
+      $found_book_data[$id]["file"] = $file;
+      $found_book_data[$id]["tags"] = $tags;
+      $found_book_data[$id]["creators"] = $creators;
+      $found_book_data[$id]["xml"] = $xml;
+      $found_book_data[$id]["meta"] = $db_meta[$id];
     }
+
   }
+
+  
+  # Having gathered up all our metadata sort the results we found.
 
   # Sort the results
   if (isset($order) && $order == "db_date") {
@@ -998,6 +1066,8 @@ elseif (strlen($search) > 0) {
     $xml_meta = $xml->metadata->meta;
     $meta = $fb["meta"];
 
+    ddmsg($fb);
+
     # print(print_r($fb));
     
     print "<table><tr>";
@@ -1098,8 +1168,8 @@ elseif (strlen($search) > 0) {
 
     # Insert the description at the end.
     if ($xml->metadata->children('dc', true)->description) {
-            print "Description: " . strip_tags($xml->metadata->children('dc', true)->description, '<br><a><p>') . "<br />\n";
-            # print "Description: " . $xml->metadata->children('dc', true)->description . "<br />\n";
+      print "Description: " . strip_tags($xml->metadata->children('dc', true)->description, '<br><a><p>') . "<br />\n";
+      # print "Description: " . $xml->metadata->children('dc', true)->description . "<br />\n";
     }
     
     $tag_links = array();
@@ -1136,7 +1206,7 @@ elseif (strlen($search) > 0) {
           if (isset($meta["series_index"])) {
             $replacements["series_index"] = $meta["series_index"];
           }
-            
+          
           # print "out_template: '$out_template'<br />";
           # print(print_r($replacements));
           # print "<br />";
@@ -1229,14 +1299,14 @@ elseif (strlen($search) > 0) {
     
   }
 
-    /* else {
-     *   print "<pre>";
-     *   print "NOT FOUND<br />";
-     *   print_r($xml);
-     *   print_r($tags);
-     *   print "</pre>";
-     * }
-     */
+  /* else {
+   *   print "<pre>";
+   *   print "NOT FOUND<br />";
+   *   print_r($xml);
+   *   print_r($tags);
+   *   print "</pre>";
+   * }
+   */
 
   print "<br /><br /><hr /></br /><br />\n";
 
