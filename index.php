@@ -1193,7 +1193,20 @@ elseif (strlen($search) > 0) {
         {
           # Get the value as a template
           $out_template = $output_templates[$ext];
-          $out_name = $out_template;
+          # $out_name = $out_template;
+
+          $chunk_limits = array();
+          $out_components = array();
+          foreach(preg_split('/\s+/', $out_template) as $chunk) {
+            $element = $chunk;
+            if (preg_match('/{(.+):\.(\d+)}$/', $chunk, $matches)) {
+              $chunk_limits[$matches[1]] = $matches[2];
+              ddmsg("Limiting '$matches[1]' to '$matches[2]'");
+              $element = $matches[1];
+            }
+            array_push($out_components, $element);
+          }
+          $out_name = implode(" ", $out_components);
 
           $replacements = array(
             "title" => $meta["sort"],
@@ -1210,11 +1223,20 @@ elseif (strlen($search) > 0) {
           # print "out_template: '$out_template'<br />";
           # print(print_r($replacements));
           # print "<br />";
-          
+
           foreach($replacements as $key => $value) {
+            if (isset($chunk_limits[$key])) {
+              ddmsg("limiting '$key' to $chunk_limits[$key] characters");
+              $value = substr($value, 0, $chunk_limits[$key]);
+            }
+            ddmsg("Replacement: '" . $key . "' value: '" . $value . "'");
             $out_name = str_replace("{" . $key . "}", $value, $out_name);
           }
-
+          
+          # Remove path seperators
+          $out_name = str_replace('/', '_', $out_name);
+          
+          
           $out_name = $out_name . "." . $ext;
           $out_path = "$output_template_dir/$out_name";
           $symlink_file_path  = "../$book";
@@ -1238,7 +1260,9 @@ elseif (strlen($search) > 0) {
           # Doesn't exist?  Create
           else {
             # print "fresh symlink creation: $out_path<br />";
-            symlink($symlink_file_path, $out_path);
+            if (! symlink($symlink_file_path, $out_path)) {
+              print "Error generating symlink('$symlink_file_path', '$out_path')";
+            }
             print "Download <a href=\"$out_path\">$ext</a><br />\n";
           }
         }
