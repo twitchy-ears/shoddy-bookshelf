@@ -1202,11 +1202,12 @@ elseif (strlen($search) > 0) {
             if (preg_match('/{(.+):\.(\d+)}$/', $chunk, $matches)) {
               $chunk_limits[$matches[1]] = $matches[2];
               ddmsg("Limiting '$matches[1]' to '$matches[2]'");
-              $element = $matches[1];
+              $element = "{" . $matches[1] . "}";
             }
             array_push($out_components, $element);
           }
           $out_name = implode(" ", $out_components);
+          ddmsg("out_name: '" . $out_name . "'");
 
           $replacements = array(
             "title" => $meta["sort"],
